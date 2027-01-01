@@ -81,10 +81,10 @@ export default async function OfferReferencePage({ params }: { params: Promise<{
             <p className="flex items-start gap-2">
               <Info size={14} className="mt-0.5 shrink-0 text-faint" aria-hidden />
               <span>
-                {destination.ok ? (
+                {destination ? (
                   <>
                     The destination for this click was validated as an exact listing on{" "}
-                    <strong className="text-ink">{destination.url.hostname}</strong>. DEAL HUNT may earn a commission when you buy through some
+                    <strong className="text-ink">{destination.hostname}</strong>. DEAL HUNT may earn a commission when you buy through some
                     retailer links; it never changes the price you see.
                   </>
                 ) : (
@@ -101,9 +101,9 @@ export default async function OfferReferencePage({ params }: { params: Promise<{
             <Link href={backHref} className="btn btn-primary btn-lg flex-1">
               <ArrowLeft size={16} aria-hidden /> Back to comparison
             </Link>
-            {destination.ok && (
+            {destination && (
               <a
-                href={click.destinationUrl}
+                href={destination.href}
                 target="_blank"
                 rel="noopener noreferrer nofollow sponsored"
                 className="btn btn-secondary btn-lg"

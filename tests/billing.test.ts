@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import Stripe from "stripe";
 import { prisma } from "../src/lib/prisma";
 import {
-  activateSandboxPlus,
   applyStripeSubscription,
   BillingError,
   cancelPlusSubscription,
@@ -19,7 +18,7 @@ import {
 import { getEntitlements } from "../src/lib/entitlements";
 import { createUser, freshUser, resetDb } from "./helpers/fixtures";
 
-const ENV_KEYS = ["STRIPE_SECRET_KEY", "STRIPE_PRICE_ID_PLUS", "STRIPE_WEBHOOK_SECRET", "BILLING_SANDBOX_ENABLED"] as const;
+const ENV_KEYS = ["STRIPE_SECRET_KEY", "STRIPE_PRICE_ID_PLUS", "STRIPE_WEBHOOK_SECRET"] as const;
 const TEST_STRIPE_KEY = "sk_test_dealhunt_vitest_key";
 const TEST_WEBHOOK_SECRET = "whsec_dealhunt_vitest_secret";
 const tester = new Stripe(TEST_STRIPE_KEY);
@@ -73,20 +72,12 @@ describe("billing mode detection", () => {
       plusPriceCents: 1500,
       stripeConfigured: false,
       webhookConfigured: false,
-      sandboxEnabled: false,
     });
   });
 
-  it("uses sandbox test mode when BILLING_SANDBOX_ENABLED=true", () => {
-    process.env.BILLING_SANDBOX_ENABLED = "true";
-    expect(getBillingMode()).toBe("sandbox");
-    expect(getBillingConfig().sandboxEnabled).toBe(true);
-  });
-
-  it("prefers Stripe whenever the secret key and Plus price are present", () => {
-    process.env.BILLING_SANDBOX_ENABLED = "true";
+  it("enables Stripe only when the secret key and Plus price are present", () => {
     process.env.STRIPE_SECRET_KEY = TEST_STRIPE_KEY;
-    expect(getBillingMode()).toBe("sandbox"); // price id still missing
+    expect(getBillingMode()).toBe("disabled"); // price id still missing
     process.env.STRIPE_PRICE_ID_PLUS = "price_test_plus";
     expect(getBillingMode()).toBe("stripe");
     expect(getBillingConfig()).toMatchObject({ mode: "stripe", stripeConfigured: true, webhookConfigured: false });
@@ -99,98 +90,25 @@ describe("checkout entry points", () => {
     await expectBillingError(createCheckout(user), "BILLING_DISABLED", 503);
   });
 
-  it("returns the sandbox checkout URL in test mode", async () => {
-    process.env.BILLING_SANDBOX_ENABLED = "true";
-    const user = await createUser({ plan: "FREE" });
-    expect(await createCheckout(user)).toEqual({ url: "/checkout/sandbox", mode: "sandbox" });
-  });
-
-  it("does not offer checkout to users who are already PLUS", async () => {
-    process.env.BILLING_SANDBOX_ENABLED = "true";
+  it("keeps checkout disabled even for users who are already PLUS", async () => {
     const user = await createUser({ plan: "PLUS" });
-    await expectBillingError(createCheckout(user), "ALREADY_PLUS", 409);
+    await expectBillingError(createCheckout(user), "BILLING_DISABLED", 503);
   });
 
   it("rejects portal sessions outside Stripe billing", async () => {
-    process.env.BILLING_SANDBOX_ENABLED = "true";
     const user = await createUser({ plan: "PLUS" });
     await expectBillingError(createPortalSession(user.id), "PORTAL_UNAVAILABLE", 400);
   });
 
   it("rejects Stripe checkout session sync when Stripe is not configured", async () => {
-    process.env.BILLING_SANDBOX_ENABLED = "true";
     const user = await createUser({ plan: "FREE" });
     await expectBillingError(syncStripeCheckoutSession(user, "cs_test_123"), "STRIPE_NOT_CONFIGURED", 400);
   });
 });
 
-describe("sandbox test-mode billing", () => {
-  beforeEach(() => {
-    process.env.BILLING_SANDBOX_ENABLED = "true";
-  });
-
-  it("activates PLUS for 30 days, labelled as test mode, with audit records", async () => {
-    const user = await createUser({ plan: "FREE" });
-    const before = Date.now();
-    const subscription = await activateSandboxPlus(user);
-    const after = Date.now();
-
-    expect(subscription).toMatchObject({
-      userId: user.id,
-      plan: "PLUS",
-      status: "ACTIVE",
-      provider: "sandbox",
-      providerPriceId: "price_plus_monthly_sandbox",
-      cancelAtPeriodEnd: false,
-    });
-    const periodMs = subscription.currentPeriodEnd!.getTime() - subscription.currentPeriodStart!.getTime();
-    expect(periodMs).toBe(30 * 86_400_000);
-    expect(subscription.currentPeriodEnd!.getTime()).toBeGreaterThanOrEqual(before + periodMs);
-    expect(subscription.currentPeriodEnd!.getTime()).toBeLessThanOrEqual(after + periodMs);
-
-    const events = await prisma.paymentEvent.findMany({ where: { userId: user.id } });
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      provider: "sandbox",
-      type: "sandbox.subscription.activated",
-      status: "PROCESSED",
-      amount: 1500,
-      currency: "USD",
-    });
-    expect(JSON.parse(events[0].payload)).toMatchObject({ mode: "sandbox", amount: 1500 });
-    expect(events[0].payload).toMatch(/no real charge/i);
-
-    const notifications = await prisma.notification.findMany({ where: { userId: user.id } });
-    expect(notifications.map((n) => n.type)).toContain("SUBSCRIPTION");
-    expect(notifications[0].body).toMatch(/test mode/i);
-
-    const analytics = await prisma.analyticsEvent.findMany({ where: { userId: user.id } });
-    expect(analytics.some((e) => e.type === "SUBSCRIPTION_START")).toBe(true);
-
-    const reloaded = await freshUser(user.id);
-    expect(getEntitlements(reloaded.subscription).isPlus).toBe(true);
-  });
-
-  it("rejects a second activation for the same user", async () => {
-    const user = await createUser({ plan: "FREE" });
-    await activateSandboxPlus(user);
-    await expectBillingError(activateSandboxPlus(await freshUser(user.id)), "ALREADY_PLUS", 409);
-  });
-
-  it("cannot be activated when sandbox mode is off (disabled or Stripe)", async () => {
-    const user = await createUser({ plan: "FREE" });
-    delete process.env.BILLING_SANDBOX_ENABLED;
-    await expectBillingError(activateSandboxPlus(user), "SANDBOX_DISABLED", 403);
-
-    process.env.STRIPE_SECRET_KEY = TEST_STRIPE_KEY;
-    process.env.STRIPE_PRICE_ID_PLUS = "price_test_plus";
-    await expectBillingError(activateSandboxPlus(user), "SANDBOX_DISABLED", 403);
-    expect((await freshUser(user.id)).subscription?.plan).toBe("FREE");
-  });
-
+describe("subscription state", () => {
   it("cancels at period end while keeping access, and can be resumed", async () => {
-    const user = await createUser({ plan: "FREE" });
-    await activateSandboxPlus(user);
+    const user = await createUser({ plan: "PLUS", currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000) });
 
     const canceled = await cancelPlusSubscription(await freshUser(user.id));
     expect(canceled.cancelAtPeriodEnd).toBe(true);
@@ -222,8 +140,8 @@ describe("sandbox test-mode billing", () => {
   });
 
   it("downgrades an expired canceled subscription during reconciliation", async () => {
-    const user = await createUser({ plan: "FREE" });
-    const sub = await activateSandboxPlus(user);
+    const user = await createUser({ plan: "PLUS" });
+    const sub = await prisma.subscription.findUniqueOrThrow({ where: { userId: user.id } });
     await prisma.subscription.update({
       where: { id: sub.id },
       data: { cancelAtPeriodEnd: true, currentPeriodEnd: new Date(Date.now() - 60_000) },
@@ -233,18 +151,16 @@ describe("sandbox test-mode billing", () => {
     expect(reconciled?.plan).toBe("FREE");
     expect(reconciled?.status).toBe("CANCELED");
 
-    // The user now qualifies for checkout again.
-    expect(await createCheckout(await freshUser(user.id))).toEqual({ url: "/checkout/sandbox", mode: "sandbox" });
+    // Checkout remains unavailable until Stripe is configured.
+    await expectBillingError(createCheckout(await freshUser(user.id)), "BILLING_DISABLED", 503);
     // Repeated reconciliation does not duplicate the expiry event.
     await reconcileUserSubscription(user.id);
     await reconcileUserSubscription(user.id);
-    const expired = await prisma.paymentEvent.findMany({ where: { userId: user.id, type: "sandbox.subscription.expired" } });
-    expect(expired).toHaveLength(1);
+    expect(await prisma.paymentEvent.count({ where: { userId: user.id } })).toBe(0);
   });
 
   it("leaves active non-canceled subscriptions untouched during reconciliation", async () => {
-    const user = await createUser({ plan: "FREE" });
-    await activateSandboxPlus(user);
+    const user = await createUser({ plan: "PLUS" });
     const reconciled = await reconcileUserSubscription(user.id);
     expect(reconciled?.plan).toBe("PLUS");
     expect(reconciled?.status).toBe("ACTIVE");

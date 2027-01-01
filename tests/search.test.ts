@@ -33,6 +33,12 @@ function search(query: string | Record<string, string> = {}) {
 
 const slugs = (result: { items: { slug: string }[] }) => result.items.map((i) => i.slug);
 
+function assertBestOffer<T extends { bestOffer: unknown }>(
+  item: T
+): asserts item is T & { bestOffer: NonNullable<T["bestOffer"]> } {
+  if (item.bestOffer == null) throw new Error("Expected a best offer");
+}
+
 describe("runProductSearch — catalog listing", () => {
   it("lists only active products and boosts the featured deal first by default", async () => {
     const res = await search();
@@ -53,6 +59,7 @@ describe("runProductSearch — catalog listing", () => {
     const res = await search();
     const headphones = res.items.find((i) => i.slug === "aurel-quiet-wireless-headphones")!;
     expect(headphones.isDemo).toBe(true);
+    assertBestOffer(headphones);
     expect(headphones.bestOffer.isDemo).toBe(true);
     expect(headphones.bestOffer.retailer.name).toBe("Amazon");
     expect(headphones.bestOffer.price).toBe(11000); // Arctic White at Amazon
@@ -64,6 +71,7 @@ describe("runProductSearch — catalog listing", () => {
     expect(headphones.maxDiscountPercent).toBe(27);
 
     const backpack = res.items.find((i) => i.slug === "trailhead-daypack-20l")!;
+    assertBestOffer(backpack);
     expect(backpack.isFeatured).toBe(true);
     expect(backpack.bestOffer.price).toBe(4500);
     expect(backpack.bestOffer.discountPercent).toBeNull(); // no verified original price
@@ -74,6 +82,7 @@ describe("runProductSearch — catalog listing", () => {
   it("falls back to out-of-stock offers when nothing is in stock", async () => {
     const res = await search();
     const oos = res.items.find((i) => i.slug === "vault-court-sneaker")!;
+    assertBestOffer(oos);
     expect(oos.bestOffer.availability).toBe("OUT_OF_STOCK");
     expect(oos.lowestPrice).toBe(9900);
   });
@@ -142,7 +151,10 @@ describe("runProductSearch — sorting", () => {
       "vault-court-sneaker",
       "aurel-quiet-wireless-headphones",
     ]);
-    const prices = res.items.map((i) => i.bestOffer.price);
+    const prices = res.items.map((i) => {
+      assertBestOffer(i);
+      return i.bestOffer.price;
+    });
     expect(prices).toEqual([4500, 7000, 9900, 11000]);
   });
 
@@ -154,7 +166,12 @@ describe("runProductSearch — sorting", () => {
       "vault-court-sneaker",
       "trailhead-daypack-20l",
     ]);
-    expect(res.items.map((i) => i.bestOffer.discountPercent)).toEqual([27, 22, 18, null]);
+    expect(
+      res.items.map((i) => {
+        assertBestOffer(i);
+        return i.bestOffer.discountPercent;
+      })
+    ).toEqual([27, 22, 18, null]);
   });
 
   it("sorts by rating", async () => {
@@ -234,6 +251,7 @@ describe("runProductSearch — filters", () => {
     const res = await search({ retailer: "walmart" });
     expect(slugs(res).sort()).toEqual(["aurel-quiet-wireless-headphones", "stride-daily-runner"]);
     const headphones = res.items.find((i) => i.slug === "aurel-quiet-wireless-headphones")!;
+    assertBestOffer(headphones);
     expect(headphones.bestOffer.retailer.slug).toBe("walmart");
     expect(headphones.bestOffer.price).toBe(12500);
     expect(headphones.lowestPrice).toBe(12500);
@@ -241,6 +259,7 @@ describe("runProductSearch — filters", () => {
     expect(headphones.maxDiscountPercent).toBe(17);
 
     const shoes = res.items.find((i) => i.slug === "stride-daily-runner")!;
+    assertBestOffer(shoes);
     expect(shoes.bestOffer.retailer.slug).toBe("walmart");
     expect(shoes.bestOffer.price).toBe(7000);
     expect(shoes.offerCount).toBe(1);

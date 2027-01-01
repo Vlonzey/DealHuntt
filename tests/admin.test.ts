@@ -19,8 +19,7 @@ import {
   logAdminAudit,
   requireAdmin,
 } from "../src/lib/admin";
-import { activateSandboxPlus, cancelPlusSubscription } from "../src/lib/billing";
-import { createCatalog, createExtraProduct, createUser, freshUser, resetDb, type CatalogFixture } from "./helpers/fixtures";
+import { createCatalog, createExtraProduct, createUser, resetDb, type CatalogFixture } from "./helpers/fixtures";
 
 let fx: CatalogFixture;
 
@@ -80,9 +79,21 @@ describe("logAdminAudit", () => {
 describe("getAdminOverview", () => {
   it("computes metrics, revenue, funnel, conversion and series from real rows", async () => {
     const admin = await createUser({ role: "ADMIN", displayName: "Avery Admin" });
-    const plusUser = await createUser({ plan: "FREE", displayName: "Plus Shopper" });
+    const plusUser = await createUser({ plan: "PLUS", displayName: "Plus Shopper" });
     await createUser({ plan: "FREE", displayName: "Free Shopper" });
-    await activateSandboxPlus(plusUser);
+    await prisma.paymentEvent.create({
+      data: {
+        provider: "stripe",
+        providerEventId: "evt_admin_invoice_paid",
+        type: "invoice.paid",
+        status: "PROCESSED",
+        amount: 1500,
+        currency: "USD",
+        payload: "{}",
+        userId: plusUser.id,
+        processedAt: new Date(),
+      },
+    });
 
     await prisma.analyticsEvent.createMany({
       data: [
@@ -143,7 +154,7 @@ describe("getAdminOverview", () => {
     expect(overview.signupSeries).toHaveLength(14);
     expect(overview.signupSeries[overview.signupSeries.length - 1].value).toBe(3);
     expect(overview.recentPayments).toHaveLength(1);
-    expect(overview.recentPayments[0]).toMatchObject({ provider: "sandbox", type: "sandbox.subscription.activated", amount: 1500, userEmail: plusUser.email });
+    expect(overview.recentPayments[0]).toMatchObject({ provider: "stripe", type: "invoice.paid", amount: 1500, userEmail: plusUser.email });
     expect(overview.auditLogs[0]).toMatchObject({ action: "offer.update", actorName: "Avery Admin" });
     expect(Date.parse(overview.generatedAt)).not.toBeNaN();
   });
@@ -177,7 +188,7 @@ describe("getAdminUsers", () => {
       plan: "PLUS",
       subscriptionStatus: "ACTIVE",
       cancelAtPeriodEnd: false,
-      provider: "sandbox",
+      provider: "none",
       wishlistCount: 1,
       alertCount: 1,
       searchCount: 1,
@@ -193,9 +204,8 @@ describe("getAdminUsers", () => {
   });
 
   it("reflects a canceled-at-period-end subscription from entitlements", async () => {
-    const user = await createUser({ plan: "FREE" });
-    await activateSandboxPlus(user);
-    await cancelPlusSubscription(await freshUser(user.id));
+    const user = await createUser({ plan: "PLUS", currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000) });
+    await prisma.subscription.update({ where: { userId: user.id }, data: { cancelAtPeriodEnd: true } });
     const row = (await getAdminUsers(user.email))[0];
     expect(row).toMatchObject({ plan: "PLUS", cancelAtPeriodEnd: true, subscriptionStatus: "ACTIVE" });
   });

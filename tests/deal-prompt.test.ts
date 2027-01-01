@@ -10,6 +10,12 @@ const PLUS_SUB = { plan: "PLUS", status: "ACTIVE", currentPeriodEnd: new Date(Da
 let fx: CatalogFixture;
 let savedAiKey: string | undefined;
 
+function assertBestOffer<T extends { bestOffer: unknown }>(
+  item: T
+): asserts item is T & { bestOffer: NonNullable<T["bestOffer"]> } {
+  if (item.bestOffer == null) throw new Error("Expected a best offer");
+}
+
 beforeAll(() => {
   // These tests verify the built-in parser path with no AI provider configured.
   savedAiKey = process.env.AI_API_KEY;
@@ -66,8 +72,10 @@ describe("runDealPrompt — smart parser over real database matches", () => {
 
     expect(res.results.total).toBe(1);
     expect(res.results.items.map((i) => i.slug)).toEqual(["aurel-quiet-wireless-headphones"]);
-    expect(res.results.items[0].isDemo).toBe(true);
-    expect(res.results.items[0].bestOffer.isDemo).toBe(true);
+    const headphones = res.results.items[0];
+    expect(headphones.isDemo).toBe(true);
+    assertBestOffer(headphones);
+    expect(headphones.bestOffer.isDemo).toBe(true);
 
     expect(res.understood).toEqual(
       expect.arrayContaining(["Keywords: wireless headphones", "Category: Technology", "Budget: up to $115.00", "Features: wireless"])
@@ -100,9 +108,11 @@ describe("runDealPrompt — smart parser over real database matches", () => {
   it("applies real price caps across variants (headphones under $112 matches the $110 variant)", async () => {
     const res = await runDealPrompt({ message: "wireless headphones under $112", subscription: FREE_SUB });
     expect(res.results.total).toBe(1);
-    expect(res.results.items[0].bestOffer.price).toBe(11000);
-    expect(res.results.items[0].bestOffer.id).toBe(fx.headphones.whiteAmazonOffer.id);
-    expect(res.results.items[0].bestOffer.retailer.slug).toBe("amazon");
+    const headphones = res.results.items[0];
+    assertBestOffer(headphones);
+    expect(headphones.bestOffer.price).toBe(11000);
+    expect(headphones.bestOffer.id).toBe(fx.headphones.whiteAmazonOffer.id);
+    expect(headphones.bestOffer.retailer.slug).toBe("amazon");
   });
 
   it("never returns inactive products", async () => {

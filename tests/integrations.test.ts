@@ -4,7 +4,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { prisma } from "../src/lib/prisma";
 import {
   adapterEnvStatus,
-  DemoFeedAdapter,
   feedOfferSchema,
   feedSchema,
   getAdapter,
@@ -14,6 +13,7 @@ import {
   syncAllRetailers,
   syncRetailer,
   testRetailerConnection,
+  type FeedAdapter,
 } from "../src/lib/integrations";
 import { createCatalog, createUser, resetDb, type CatalogFixture } from "./helpers/fixtures";
 
@@ -181,20 +181,19 @@ describe("LicensedFeedAdapter configuration", () => {
     await expect(adapter.fetchOffers(ctx({ WALMART_FEED_URL: "https://remote.example/feed" }))).rejects.toThrow(/WALMART_FEED_TOKEN is required/);
   });
 
-  it("keeps the demo adapter free of any live source", async () => {
-    const demo = new DemoFeedAdapter("amazon");
-    expect(demo.kind).toBe("demo");
-    expect(demo.isConfigured()).toBe(false);
-    expect(await demo.fetchOffers()).toEqual({ retailer: "amazon", offers: [] });
-  });
-
   it("registers adapters for all supported retailers and supports adding new ones", () => {
     expect(listAdapterSlugs()).toEqual([
       "amazon", "walmart", "target", "nike", "adidas", "bestbuy", "dicks", "ebay", "newbalance", "footlocker", "underarmour",
     ]);
     expect(getAdapter("walmart")).toBeInstanceOf(LicensedFeedAdapter);
     expect(getAdapter("unknown-retailer")).toBeNull();
-    const custom = new DemoFeedAdapter("vitest-custom");
+    const custom: FeedAdapter = {
+      slug: "vitest-custom",
+      kind: "licensed-feed",
+      integrationType: "licensed-feed",
+      requiredEnv: [],
+      isConfigured: () => false,
+    };
     registerAdapter(custom);
     expect(getAdapter("vitest-custom")).toBe(custom);
   });
