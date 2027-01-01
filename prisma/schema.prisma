@@ -1,0 +1,532 @@
+// DEAL HUNT database schema
+// Default provider is SQLite so the app runs with zero setup.
+// For production PostgreSQL: change provider to "postgresql" and set DATABASE_URL.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                  String    @id @default(cuid())
+  email               String    @unique
+  username            String    @unique
+  passwordHash        String
+  displayName         String
+  avatarUrl           String?
+  role                String    @default("USER") // USER | ADMIN
+  emailVerified       DateTime?
+  emailVerifyToken    String?
+  resetToken          String?
+  resetTokenExpiresAt DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  preferences    UserPreferences?
+  subscription   Subscription?
+  sessions       Session[]
+  wishlistItems  WishlistItem[]
+  collections    Collection[]
+  priceAlerts    PriceAlert[]
+  notifications  Notification[]
+  searchHistory  SearchHistory[]
+  savedPrompts   SavedPrompt[]
+  analytics      AnalyticsEvent[]
+  affiliateClicks AffiliateClick[]
+  paymentEvents  PaymentEvent[]
+  adminAuditLogs AdminAuditLog[] @relation("AdminActor")
+  promptConversations PromptConversation[]
+}
+
+model PromptConversation {
+  id        String   @id @default(cuid())
+  userId    String?
+  anonId    String?
+  title     String   @default("New conversation")
+  filters   String   @default("{}")
+  history   String   @default("[]")
+  messages  Int      @default(0)
+  engine    String   @default("smart-parser")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, updatedAt])
+  @@index([anonId, updatedAt])
+}
+
+/// Admin-managed nicknames, product aliases and brand mappings used by the
+/// natural-language parser and keyword search. Built-in aliases live in code.
+model ProductAlias {
+  id           String   @id @default(cuid())
+  alias        String   @unique
+  canonical    String
+  kind         String   @default("SYNONYM") // PRODUCT | BRAND | SYNONYM
+  categorySlug String?
+  createdBy    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([kind])
+}
+
+/// Audit trail for catalog synchronisation jobs (connected provider feeds).
+model SyncJob {
+  id              String    @id @default(cuid())
+  provider        String
+  status          String    @default("RUNNING") // RUNNING | SUCCESS | ERROR
+  processed       Int       @default(0)
+  createdCount    Int       @default(0)
+  updatedCount    Int       @default(0)
+  skipped         Int       @default(0)
+  pricePoints     Int       @default(0)
+  alertsTriggered Int       @default(0)
+  message         String?
+  startedAt       DateTime  @default(now())
+  finishedAt      DateTime?
+
+  @@index([provider, startedAt])
+  @@index([startedAt])
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  userId     String
+  tokenHash  String   @unique
+  userAgent  String?
+  lastSeenAt DateTime @default(now())
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model EmailOutbox {
+  id          String    @id @default(cuid())
+  to          String
+  subject     String
+  text        String
+  kind        String
+  provider    String    @default("outbox")
+  deliveredAt DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+
+  @@index([createdAt])
+}
+
+model UserPreferences {
+  id                    String   @id @default(cuid())
+  userId                String   @unique
+  theme                 String   @default("dark") // dark | light | system
+  accent                String   @default("green") // green | blue | violet | amber | rose
+  density               String   @default("comfortable") // comfortable | compact
+  reducedMotion         Boolean  @default(false)
+  notifyPriceAlerts     Boolean  @default(true)
+  notifyWishlist        Boolean  @default(true)
+  notifyRecommendations Boolean  @default(false)
+  notifySubscription    Boolean  @default(true)
+  saveSearchHistory     Boolean  @default(true)
+  preferredCategories   String   @default("[]")
+  preferredBrands       String   @default("[]")
+  preferredRetailers    String   @default("[]")
+  favoriteRetailers     String   @default("[]")
+  favoriteCategories    String   @default("[]")
+  minPrice              Int?
+  maxPrice              Int?
+  personalization       Boolean  @default(true)
+  updatedAt             DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Retailer {
+  id                 String    @id @default(cuid())
+  slug               String    @unique
+  name               String
+  color              String    @default("#c8ff3d")
+  website            String
+  integrationType    String    @default("licensed-feed")
+  provider           String    @default("licensed-feed") // cheapshark | itunes-books | itunes-music | itunes-apps | licensed-feed
+  status             String    @default("NOT_CONFIGURED") // CONNECTED | NOT_CONFIGURED | ERROR
+  capabilities       String    @default("[]")
+  requiredEnv        String    @default("[]")
+  isDemo             Boolean   @default(false)
+  enabled            Boolean   @default(true)
+  logoUrl            String?
+  description        String?
+  directProductUrls  Boolean   @default(true)
+  categories         String    @default("[]") // department slugs served by this retailer
+  lastSyncAt         DateTime?
+  lastError          String?
+  feedFreshnessAt    DateTime?
+  disclosure         String    @default("DEAL HUNT may earn a commission when you buy through links on this site.")
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  offers          Offer[]
+  affiliateClicks AffiliateClick[]
+
+  @@index([enabled, status])
+}
+
+model Category {
+  id           String  @id @default(cuid())
+  slug         String  @unique
+  name         String
+  tagline      String
+  description  String
+  icon         String
+  emoji        String  @default("")
+  color        String  @default("#c8ff3d")
+  imageUrl     String?
+  sortOrder    Int     @default(0)
+  parentId     String?
+  isDepartment Boolean @default(false)
+  filterConfig String  @default("{}") // JSON: adaptive filter configuration
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([parentId, sortOrder])
+  @@index([isDepartment, sortOrder])
+}
+
+model Product {
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  name          String
+  brand         String
+  model         String?
+  categoryId    String
+  description   String
+  features      String   @default("[]") // JSON string[]
+  specs         String   @default("{}") // JSON Record<string,string>
+  material      String?
+  rating        Float?
+  reviewCount   Int?
+  ratingSource  String?
+  imageUrl      String
+  imageAlt      String
+  externalKey   String?  @unique // provider-stable identity, e.g. cheapshark:202350
+  source        String   @default("manual") // cheapshark | itunes | feed | manual
+  searchText    String   @default("") // lower-cased denormalised search index
+  isDemo        Boolean  @default(false) // legacy flag; customer queries exclude true
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  category      Category       @relation(fields: [categoryId], references: [id])
+  variants      ProductVariant[]
+  offers        Offer[]
+  wishlistItems WishlistItem[]
+  priceAlerts   PriceAlert[]
+  pricePoints   PricePoint[]
+  featuredDeal  FeaturedDeal?
+
+  @@index([categoryId])
+  @@index([brand])
+  @@index([isActive, isDemo, createdAt])
+  @@index([source, isActive])
+}
+
+model ProductVariant {
+  id        String @id @default(cuid())
+  productId String
+  name      String
+  color     String?
+  size      String?
+  sku       String @unique
+  sortOrder Int    @default(0)
+
+  product     Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  offers      Offer[]
+  priceAlerts PriceAlert[]
+  pricePoints PricePoint[]
+
+  @@index([productId])
+}
+
+model Offer {
+  id               String   @id @default(cuid())
+  productId        String
+  variantId        String
+  retailerId       String
+  price            Int // cents (USD)
+  originalPrice    Int? // verified list / original price in cents
+  currency         String   @default("USD")
+  shippingCost     Int? // cents; null = not provided by retailer
+  availability     String   @default("IN_STOCK") // IN_STOCK | LOW_STOCK | OUT_OF_STOCK | UNKNOWN
+  condition        String   @default("NEW") // NEW | REFURBISHED | USED
+  url              String // exact or provider-tracked product landing URL
+  affiliateUrl     String? // supports {subId} placeholder for click attribution
+  destinationHost  String? // validated destination host used for outbound safety
+  providerDealId   String? // provider-specific offer/deal identifier
+  isDemo           Boolean  @default(false) // legacy flag; customer queries exclude true
+  lastVerifiedAt   DateTime @default(now())
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  product         Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant         ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  retailer        Retailer        @relation(fields: [retailerId], references: [id])
+  pricePoints     PricePoint[]
+  affiliateClicks AffiliateClick[]
+
+  @@unique([variantId, retailerId])
+  @@index([productId])
+  @@index([retailerId])
+  @@index([price])
+  @@index([isDemo, availability])
+}
+
+model PricePoint {
+  id         String   @id @default(cuid())
+  offerId    String
+  productId  String
+  variantId  String
+  price      Int // cents
+  recordedAt DateTime
+  source     String   @default("CATALOG")
+  createdAt  DateTime @default(now())
+
+  offer   Offer          @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@index([offerId, recordedAt])
+  @@index([productId, variantId, recordedAt])
+  @@index([recordedAt])
+}
+
+model WishlistItem {
+  id           String   @id @default(cuid())
+  userId       String
+  productId    String
+  collectionId String?
+  note         String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  collection Collection? @relation(fields: [collectionId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, productId])
+  @@index([userId, createdAt])
+  @@index([collectionId])
+}
+
+model Collection {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items WishlistItem[]
+
+  @@unique([userId, name])
+  @@index([userId])
+}
+
+model PriceAlert {
+  id               String    @id @default(cuid())
+  userId           String
+  productId        String
+  variantId        String
+  targetPrice      Int // cents
+  active           Boolean   @default(true)
+  notifyOnAnyDrop  Boolean   @default(false)
+  lastTriggeredAt  DateTime?
+  lastNotifiedPrice Int?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, variantId])
+  @@index([userId])
+  @@index([active, productId])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String // PRICE_DROP | TARGET_REACHED | WISHLIST_UPDATE | DEAL | SUBSCRIPTION | SYSTEM
+  title     String
+  body      String
+  href      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+}
+
+model Subscription {
+  id                     String    @id @default(cuid())
+  userId                 String    @unique
+  plan                   String    @default("FREE") // FREE | PLUS
+  status                 String    @default("ACTIVE") // ACTIVE | TRIALING | PAST_DUE | CANCELED | INCOMPLETE | UNPAID | PAUSED
+  provider               String    @default("none") // none | stripe | admin
+  providerCustomerId     String?
+  providerSubscriptionId String?   @unique
+  providerPriceId        String?
+  currentPeriodStart     DateTime?
+  currentPeriodEnd       DateTime?
+  cancelAtPeriodEnd      Boolean   @default(false)
+  canceledAt             DateTime?
+  lastVerifiedAt         DateTime?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([plan, status])
+}
+
+model PaymentEvent {
+  id             String    @id @default(cuid())
+  userId         String?
+  provider       String
+  providerEventId String   @unique
+  type           String
+  status         String    @default("PROCESSED") // PROCESSED | FAILED | IGNORED
+  amount         Int?
+  currency       String?
+  payload        String
+  receivedAt     DateTime  @default(now())
+  processedAt    DateTime?
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([provider, receivedAt])
+  @@index([userId])
+}
+
+model SearchHistory {
+  id          String   @id @default(cuid())
+  userId      String?
+  query       String
+  filters     String   @default("{}")
+  resultCount Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([query])
+}
+
+model SavedPrompt {
+  id         String    @id @default(cuid())
+  userId     String
+  kind       String    @default("DEAL_PROMPT") // DEAL_PROMPT | SEARCH
+  title      String
+  prompt     String
+  filters    String    @default("{}")
+  createdAt  DateTime  @default(now())
+  lastRunAt  DateTime?
+  lastCheckedAt DateTime?
+  lastMatchCount Int?
+  notifiedProductIds String @default("[]")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+model AnalyticsEvent {
+  id          String   @id @default(cuid())
+  userId      String?
+  type        String // SEARCH | PRODUCT_VIEW | DEAL_CLICK | WISHLIST_ADD | PRICE_ALERT_SET | SUBSCRIPTION_START | SUBSCRIPTION_CANCEL | SIGNUP | LOGIN
+  entityType  String?
+  entityId    String?
+  metadata    String   @default("{}")
+  path        String?
+  createdAt   DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([type, createdAt])
+  @@index([userId, createdAt])
+  @@index([entityId])
+}
+
+model ErrorLog {
+  id        String   @id @default(cuid())
+  level     String   @default("error") // warn | error
+  message   String
+  context   String?
+  path      String?
+  userId    String?
+  resolved  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([resolved])
+}
+
+model FeaturedDeal {
+  id        String   @id @default(cuid())
+  productId String   @unique
+  note      String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+}
+
+model AffiliateClick {
+  id                String    @id @default(cuid())
+  offerId           String
+  retailerId        String
+  userId            String?
+  destinationUrl    String
+  subId             String    @unique
+  converted         Boolean   @default(false)
+  conversionValue   Int?
+  conversionCurrency String?
+  convertedAt       DateTime?
+  createdAt         DateTime  @default(now())
+
+  offer    Offer    @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  retailer Retailer @relation(fields: [retailerId], references: [id], onDelete: Cascade)
+  user     User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([retailerId, createdAt])
+  @@index([userId])
+}
+
+model AdminAuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  targetType String?
+  targetId   String?
+  meta       String   @default("{}")
+  createdAt  DateTime @default(now())
+
+  actor User? @relation("AdminActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+}
